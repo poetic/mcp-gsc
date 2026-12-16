@@ -1,0 +1,57 @@
+# Render Blueprint: Search Console MCP (with Google sign-in) + its session store.
+#
+# In Render: New > Blueprint > pick poetic/mcp-gsc, and set
+# "Blueprint Path" to  poetic/render.yaml  (it is not at the repo root, so
+# upstream merges never touch it). See poetic/README.md for the full steps.
+
+services:
+  - type: web
+    name: gsc-mcp
+    runtime: docker
+    plan: starter            # 0.5 CPU / 512 MB
+    region: oregon           # must match the Key Value region below
+    branch: main
+    dockerfilePath: ./poetic/Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    numInstances: 1
+    autoDeployTrigger: commit
+    envVars:
+      # --- Google OAuth client (Web application) used for sign-in ---------
+      - key: GOOGLE_OAUTH_CLIENT_ID
+        sync: false
+      - key: GOOGLE_OAUTH_CLIENT_SECRET
+        sync: false
+      # --- Who may sign in -------------------------------------------------
+      - key: POETIC_ALLOWED_EMAIL_DOMAINS
+        value: poetic.io
+      - key: POETIC_ALLOWED_REDIRECT_URIS
+        value: https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback
+      # POETIC_ISSUER_URL defaults to Render's RENDER_EXTERNAL_URL
+      # (https://<service>.onrender.com). Set it only for a custom domain.
+      # --- Session storage -------------------------------------------------
+      - key: POETIC_KV_URL
+        fromService:
+          type: keyvalue
+          name: gsc-mcp-sessions
+          property: connectionString
+      - key: POETIC_TOKEN_ENCRYPTION_KEY
+        generateValue: true   # changing it later signs everyone out
+      # --- Search Console access (shared service account) ------------------
+      - key: GSC_CREDENTIALS
+        sync: false           # paste the whole service-account JSON key
+      - key: GSC_SKIP_OAUTH
+        value: "true"
+      - key: GSC_ALLOW_WRITE
+        value: "false"
+      - key: GSC_ALLOW_DESTRUCTIVE
+        value: "false"
+      - key: GSC_DATA_STATE
+        value: all
+
+  - type: keyvalue
+    name: gsc-mcp-sessions
+    plan: starter            # 256 MB, persisted to disk
+    region: oregon
+    ipAllowList: []          # private network only; no public access
+    maxmemoryPolicy: volatile-lru   # every key has a TTL; evict oldest if ever full

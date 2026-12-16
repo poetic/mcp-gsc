@@ -1,0 +1,5 @@
+# Extra dependencies for the Poetic wrapper, installed on top of upstream's
+# locked dependencies (mcp, google-api-python-client, ...). Pinned so a
+# deploy never changes them silently; bump deliberately and re-run the tests.
+redis==6.4.0
+cryptography==49.0.0
