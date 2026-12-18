@@ -7,6 +7,7 @@ from gsc_server.py unchanged; this module only wraps it. Upstream's own
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import math
@@ -37,6 +38,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from poetic import google_identity as gid
+from poetic import property_sync
 from poetic.config import MCP_PATH, OAUTH_CALLBACK_PATH, Settings
 from poetic.oauth_provider import MCP_SCOPE, KVGoogleOAuthProvider
 from poetic.store import SessionStore
@@ -191,6 +193,7 @@ def build_app(
     store: SessionStore,
     mcp_server: Any = None,
     http_factory: gid.HttpClientFactory = gid.default_http_client,
+    sync: Optional[property_sync.PropertySync] = None,
 ) -> Starlette:
     if mcp_server is None:
         from gsc_server import mcp as mcp_server  # upstream, unmodified
@@ -236,14 +239,21 @@ def build_app(
             await store.ping()
         except Exception as exc:  # fail fast with a clear message
             raise RuntimeError(f"Cannot reach the Key Value store (POETIC_KV_URL): {exc}") from exc
-        async with session_manager.run():
-            logger.info(
-                "GSC MCP ready at %s (sign-in limited to %s)",
-                settings.resource_url,
-                ", ".join(sorted(settings.allowed_email_domains)),
-            )
-            yield
-        await store.close()
+        sync_task = asyncio.create_task(sync.run_forever()) if sync else None
+        try:
+            async with session_manager.run():
+                logger.info(
+                    "GSC MCP ready at %s (sign-in limited to %s)",
+                    settings.resource_url,
+                    ", ".join(sorted(settings.allowed_email_domains)),
+                )
+                yield
+        finally:
+            if sync_task is not None:
+                sync_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await sync_task
+            await store.close()
 
     app = Starlette(
         routes=routes,
@@ -297,7 +307,7 @@ def main() -> None:
         health_check_interval=30,
     )
     store = SessionStore(redis, settings.encryption_secret)
-    app = build_app(settings, store)
+    app = build_app(settings, store, sync=property_sync.from_env())
     uvicorn.run(app, host=settings.host, port=settings.port)
 
 

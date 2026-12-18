@@ -29,6 +29,9 @@ Sessions ──▶ Render Key Value "gsc-mcp-sessions" (encrypted, private netwo
   other companies' accounts are refused.
 - **What they can see.** Everyone shares the service account's access: every
   Search Console property it has been added to.
+- **Adding properties.** Every 5 minutes the server adds any property the
+  service account is a verified owner of to its Search Console list (see
+  [Adding a property](#adding-a-property)). It never removes anything.
 - **Offboarding.** On every hourly token refresh, the server checks that
   Google still accepts the user's sign-in. Disabling someone in Google
   Workspace cuts off their access within about an hour. Only Google's
@@ -53,6 +56,7 @@ Sessions ──▶ Render Key Value "gsc-mcp-sessions" (encrypted, private netwo
 | `oauth_provider.py` | MCP OAuth authorization server backed by Key Value |
 | `google_identity.py` | Google sign-in, domain check, refresh check |
 | `store.py` | Encrypted, TTL'd session storage |
+| `property_sync.py` | Adds properties the service account has been made an owner of |
 | `config.py` | Environment variables (fails closed) |
 | `Dockerfile` | Image build. Run from the repo root: `docker build -f poetic/Dockerfile .` |
 | `render.yaml` | Render Blueprint: web service plus Key Value |
@@ -61,8 +65,9 @@ Sessions ──▶ Render Key Value "gsc-mcp-sessions" (encrypted, private netwo
 ## First deployment
 
 ### 1. Google Cloud
-1. **Search Console API.** In the project that owns the service account,
-   enable the *Google Search Console API*.
+1. **APIs.** In the project that owns the service account, enable the
+   *Google Search Console API* and the *Site Verification API* (used by the
+   property sync).
 2. **Service account.** Create one and add a JSON key. In Search Console,
    open *Settings → Users and permissions* and add the service account's
    email to **every property** the team should query. *Restricted* is enough
@@ -125,6 +130,7 @@ get a "Client ID not found" error at sign-in, remove and re-add the connector.
 | `POETIC_ISSUER_URL` | no | `RENDER_EXTERNAL_URL` | Set only for a custom domain. If you do, also add that domain's `/oauth/callback` to Google |
 | `POETIC_ALLOWED_REDIRECT_URIS` | no | *(none)* | Exact hosted callback URLs allowed in addition to loopback. claude.ai/claude.com callbacks are set in the Blueprint. Loopback (`http://localhost:<port>/...`, used by Claude Code and other CLIs) is always allowed |
 | `POETIC_REFRESH_TOKEN_TTL_DAYS` | no | `30` | An idle user must sign in again after this long |
+| `POETIC_PROPERTY_SYNC_MINUTES` | no | `5` | How often to add newly owned properties. `0` turns it off |
 | `PORT` | no | `10000` | Set by Render |
 | `FORWARDED_ALLOW_IPS` | no | `127.0.0.1,::1` | uvicorn setting. Leave unset: rate limits then apply to everyone together, which is fine for a company-sized team. `*` would make them per client IP, but clients could spoof the IP to dodge them |
 | `GSC_CREDENTIALS` | yes, in practice | | Upstream: service-account JSON |
@@ -147,6 +153,29 @@ sign-ins (for a minute, or up to an hour for `/register`). Existing sessions
 keep working, and nobody gains access. If it ever happens, set
 `FORWARDED_ALLOW_IPS` to Render's proxy address range so limits apply per
 real client IP.
+
+## Adding a property
+
+Normally: Search Console → *Settings → Users and permissions → Add user*,
+service account email, **Restricted**.
+
+Service accounts created after about April 2026 are rejected there ("email
+not found", a Google bug). Workaround:
+1. A verified owner of the property adds the service account to the
+   property's owner list with the Site Verification API. The
+   `gsc-add-property` Claude skill does this with a browser sign-in.
+2. Within `POETIC_PROPERTY_SYNC_MINUTES` the server sees it is a verified
+   owner and adds the property to its own Search Console list
+   (`sites.add`). Without this step the property stays invisible.
+
+The service account ends up an **Owner**, not Restricted. Users still can't
+change anything unless `GSC_ALLOW_WRITE` / `GSC_ALLOW_DESTRUCTIVE` are on,
+but the key in `GSC_CREDENTIALS` now carries owner access: keep it only in
+Render.
+
+The sync logs `Added Search Console property ...` for each property it adds,
+and a warning each round if it can't run (for example, the Site Verification
+API is disabled).
 
 ## Pulling updates from upstream (review required)
 

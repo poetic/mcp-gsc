@@ -758,3 +758,33 @@ def test_config_rejects_unsafe_values(key, value):
 def test_config_domain_list_is_normalized():
     env = {**BASE_ENV, "POETIC_ALLOWED_EMAIL_DOMAINS": " @Poetic.io , other.co.uk,"}
     assert Settings.from_env(env).allowed_email_domains == frozenset({"poetic.io", "other.co.uk"})
+
+
+@pytest.mark.anyio
+async def test_property_sync_runs_with_app_and_stops_on_shutdown():
+    from poetic import property_sync as ps
+
+    added = []
+
+    class Client:
+        def verified_resources(self):
+            return [{"site": {"identifier": "a.com", "type": "INET_DOMAIN"}}]
+
+        def property_levels(self):
+            return {}
+
+        def add_property(self, url):
+            added.append(url)
+
+    sync = ps.PropertySync(lambda: Client(), interval_seconds=3600, first_run_delay_seconds=0)
+    store = SessionStore(fakeredis.FakeAsyncRedis(), SECRET)
+    app = build_app(
+        make_settings(), store, mcp_server=make_mcp_server(),
+        http_factory=FakeGoogle().factory, sync=sync,
+    )
+    async with app.router.lifespan_context(app):
+        for _ in range(100):
+            if added:
+                break
+            await asyncio.sleep(0.01)
+    assert added == ["sc-domain:a.com"]
